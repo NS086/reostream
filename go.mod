@@ -41,3 +41,5 @@ require (
 )
 
 replace github.com/bluenviron/gortsplib/v5 => ./third_party/gortsplib
+
+replace github.com/brutella/hap => ./third_party/hap

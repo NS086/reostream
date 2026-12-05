@@ -35,6 +35,7 @@ Linked into the binary, resolved through go.mod and pinned in go.sum:
 
 - github.com/BurntSushi/toml, MIT, for reading the config file.
 - github.com/bluenviron/gortsplib and mediacommon, MIT, for the RTSP output.
+- github.com/brutella/hap, MIT, patched, at third_party/hap, for the HomeKit bridge.
 - the github.com/pion/* packages, MIT, which gortsplib builds on.
 - github.com/google/uuid and golang.org/x/*, BSD.
 
