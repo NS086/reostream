@@ -336,3 +336,30 @@ func TestHKSVAddsStreamActiveAndLinksTheSensor(t *testing.T) {
 		t.Fatal("StatusActive does not follow HomeKitCameraActive")
 	}
 }
+
+// Stills follow the Home app's camera switch and its snapshot switches.
+func TestSnapshotsFollowTheHomeAppSwitches(t *testing.T) {
+	h := attachHKSV(accessory.NewCamera(accessory.Info{Name: "Front"}), nil, "front", t.TempDir(), nil, false, false, nil)
+	periodic, event := 0, 1
+	for _, c := range []struct {
+		camera, events, periodicOn int
+		reason                     *int
+		refused                    bool
+	}{
+		{1, 1, 1, nil, false},
+		{1, 1, 1, &periodic, false},
+		{0, 1, 1, nil, true},
+		{1, 1, 0, &periodic, true},
+		{1, 1, 0, &event, false},
+		{1, 0, 1, &event, true},
+		{1, 0, 1, &periodic, false},
+		{1, 0, 1, nil, true},
+	} {
+		h.cameraActive.SetValue(c.camera)
+		h.events.SetValue(c.events)
+		h.periodic.SetValue(c.periodicOn)
+		if why := h.snapshotRefused(c.reason); (why != "") != c.refused {
+			t.Errorf("%+v: refused %q", c, why)
+		}
+	}
+}

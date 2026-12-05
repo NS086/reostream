@@ -455,6 +455,9 @@ type resourceRequest struct {
 	Width  int    `json:"image-width"`
 	Height int    `json:"image-height"`
 	Aid    uint64 `json:"aid"`
+	// Reason is why the hub wants it: 0 periodic, 1 an event; absent
+	// when someone is looking.
+	Reason *int `json:"reason"`
 }
 
 func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request, srv *hap.Server, lookup func(uint64) (string, bool)) {
@@ -471,6 +474,14 @@ func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request, srv *hap.
 	if !ok {
 		http.Error(w, "no such camera", http.StatusNotFound)
 		return
+	}
+	for _, h := range b.hksv {
+		if h.name == name {
+			if why := h.snapshotRefused(req.Reason); why != "" {
+				http.Error(w, why, http.StatusServiceUnavailable)
+				return
+			}
+		}
 	}
 	// A tile is small; the sub stream's still is quicker and plenty. Only
 	// a request wider than the sub stream gets the main one.

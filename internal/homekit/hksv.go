@@ -300,6 +300,24 @@ func (h *hksvCamera) load() hksvState {
 	return st
 }
 
+// snapshotRefused says why a still is not to be given, "" when it is: the
+// Home app's camera switch and its two snapshot switches, the way HAP-NodeJS
+// applies them. A request with no reason is someone looking, unless a
+// switch is off, when the hub has to say.
+func (h *hksvCamera) snapshotRefused(reason *int) string {
+	switch {
+	case h.cameraActive.Value() != 1:
+		return "the camera is off in the Home app"
+	case reason == nil && (h.events.Value() != 1 || h.periodic.Value() != 1):
+		return "a snapshot switch is off and the request has no reason"
+	case reason != nil && *reason == 0 && h.periodic.Value() != 1:
+		return "periodic snapshots are off in the Home app"
+	case reason != nil && *reason == 1 && h.events.Value() != 1:
+		return "event snapshots are off in the Home app"
+	}
+	return ""
+}
+
 func (h *hksvCamera) save() {
 	h.mu.Lock()
 	st := hksvState{

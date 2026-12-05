@@ -64,6 +64,8 @@ it again.
   a keyframe) over an encrypted HomeKit Data Stream, until the hub closes it.
   The data stream listens on a random TCP port per camera, so the hub must be
   able to reach the reostream host on any port.
+- Stills follow the Home app: none while the camera is switched off there,
+  and none of the kind (periodic or on an event) whose snapshot switch is off.
 - The hub's choices (recording on/off, sound, the selected configuration,
   HKSV3's switches and motion zones) are kept in `homekit/hksv-<camera>.json`
   and restored at start.
@@ -93,8 +95,6 @@ included, so turn it off again after.
   direct upload.
 - No transcoding: HKSV3 live view needs an H.265 stream, legacy an H.264 one.
 - Sound other than 16 kHz AAC-LC is left out of recordings.
-- The hub's periodic and event snapshot switches are kept but reostream's
-  snapshots do not follow them.
 
 References: HAP-NodeJS (Apache-2.0) for the legacy services and the data
 stream, and an MIT-licensed fork of it for HKSV3's services, TLVs and the
