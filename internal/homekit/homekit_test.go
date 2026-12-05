@@ -97,7 +97,7 @@ func TestSnapshotsNeedAPairingAndAreReused(t *testing.T) {
 		t.Fatal("a new bridge says it is paired")
 	}
 	w := httptest.NewRecorder()
-	b.serveResource(w, httptest.NewRequest("POST", "/resource", strings.NewReader(`{"resource-type":"image","image-width":640,"image-height":360,"aid":2}`)))
+	b.serveResource(w, httptest.NewRequest("POST", "/resource", strings.NewReader(`{"resource-type":"image","image-width":640,"image-height":360,"aid":2}`)), b.srv, b.lookupAid)
 	if w.Code != http.StatusForbidden || asked != 0 {
 		t.Fatalf("unpaired request: %d, camera asked %d times", w.Code, asked)
 	}

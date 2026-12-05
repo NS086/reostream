@@ -28,3 +28,11 @@ func TestPhoneReportsBecomeTheQualityLine(t *testing.T) {
 		t.Fatalf("summary %q", got)
 	}
 }
+
+func TestCumulativeLostIsSigned24Bits(t *testing.T) {
+	for in, want := range map[uint32]int64{0: 0, 18: 18, 0xfffffd: 0, 0x7fffff: 0x7fffff} {
+		if got := cumulativeLost(in); got != want {
+			t.Errorf("cumulativeLost(%#x) = %d, want %d", in, got, want)
+		}
+	}
+}

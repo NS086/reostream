@@ -249,3 +249,14 @@ func TestHomeKitMainPutsTheMainStreamFirst(t *testing.T) {
 		t.Fatalf("no main stream: %v", got)
 	}
 }
+
+// A standalone camera's QR code says IP camera, not bridge.
+func TestSetupURIForACamera(t *testing.T) {
+	n, err := strconv.ParseUint(setupURIFor("13579246", "AB12", categoryIPCamera)[7:16], 36, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat := n >> 31 & 0xff; cat != categoryIPCamera {
+		t.Fatalf("category %d", cat)
+	}
+}

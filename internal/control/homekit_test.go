@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,10 +15,11 @@ import (
 )
 
 type fakeHomeKit struct {
-	mu      sync.Mutex
-	applied []*config.Config
-	resets  int
-	status  homekit.Status
+	mu        sync.Mutex
+	applied   []*config.Config
+	resets    int
+	resetCams []string
+	status    homekit.Status
 }
 
 func (f *fakeHomeKit) Apply(cfg *config.Config) error {
@@ -32,7 +34,13 @@ func (f *fakeHomeKit) Status() homekit.Status {
 	defer f.mu.Unlock()
 	return f.status
 }
-func (f *fakeHomeKit) Reset() error                       { f.mu.Lock(); f.resets++; f.mu.Unlock(); return nil }
+func (f *fakeHomeKit) Reset() error { f.mu.Lock(); f.resets++; f.mu.Unlock(); return nil }
+func (f *fakeHomeKit) ResetStandalone(camera string) error {
+	f.mu.Lock()
+	f.resetCams = append(f.resetCams, camera)
+	f.mu.Unlock()
+	return nil
+}
 func (f *fakeHomeKit) Alert(camera, kind string, on bool) {}
 
 func postHomeKit(s *Server, path, form string) *httptest.ResponseRecorder {
@@ -137,11 +145,11 @@ func TestTheHomeKitPageSetsMainStreamPerCamera(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	s.serveHomeKitPage(w, httptest.NewRequest(http.MethodGet, "/settings/homekit", nil))
-	if body := w.Body.String(); !strings.Contains(body, `name="main" value="shed" checked`) || strings.Contains(body, `value="door" checked`) {
+	if body := w.Body.String(); !strings.Contains(body, `<option value="main" selected>`) || strings.Count(body, `<option value="main" selected>`) != 1 {
 		t.Fatalf("the list does not show homekit_main:\n%s", body)
 	}
 
-	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=yard&main=door")
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=yard&live.door=main&live.yard=sub")
 	cfg, err := config.LoadRaw(path)
 	if err != nil {
 		t.Fatal(err)
@@ -153,11 +161,74 @@ func TestTheHomeKitPageSetsMainStreamPerCamera(t *testing.T) {
 	if !got["door"] || got["yard"] || !got["shed"] {
 		t.Fatalf("after save: %v", got)
 	}
-	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=shed")
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=shed&live.door=sub&live.shed=sub")
 	cfg, _ = config.LoadRaw(path)
 	for _, c := range cfg.Cameras {
 		if c.HomeKitMain {
 			t.Fatalf("%s still has homekit_main after unticking", c.Name)
 		}
+	}
+}
+
+// The HKSV and standalone boxes edit [homekit] hksv and standalone: "*"
+// is spelt out so one camera can be unticked, and saving the main HomeKit
+// form afterwards keeps both lists.
+func TestTheHomeKitPageSetsRecordingAndStandalone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cams := ""
+	for i, n := range []string{"door", "yard"} {
+		cams += "\n[[camera]]\nname = \"" + n + "\"\naddress = \"192.0.2." + string(rune('1'+i)) + "\"\nusername = \"admin\"\nstreams = [\"main\", \"sub\"]\n"
+	}
+	os.WriteFile(path, []byte("listen = \"0.0.0.0:8560\"\n\n[control]\nlisten = \"0.0.0.0:8562\"\nallow_no_password = true\n\n[homekit]\nhksv = [\"*\"]\n"+cams), 0o600)
+	s := newTestServer(t, noCamera(Options{ConfigPath: path, AllowNoPassword: true}))
+	s.SetHomeKit(&fakeHomeKit{})
+	t.Cleanup(func() {
+		s.SetAlertListener(nil)
+		s.syncRelay()
+	})
+
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=yard&hksv.door=legacy&hksv.yard=v3&mode.door=bridge&mode.yard=standalone")
+	cfg, err := config.LoadRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.HomeKit.HKSV, []string{"door"}) || !slices.Equal(cfg.HomeKit.HKSV3, []string{"yard"}) || !slices.Equal(cfg.HomeKit.Standalone, []string{"yard"}) {
+		t.Fatalf("after save: hksv %v, hksv3 %v, standalone %v", cfg.HomeKit.HKSV, cfg.HomeKit.HKSV3, cfg.HomeKit.Standalone)
+	}
+	// A page loaded before that save shows the old values: saving it
+	// unchanged keeps the new ones, and only the row edited on it moves.
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=yard&hksv.door=legacy&was.hksv.door=legacy&hksv.yard=off&was.hksv.yard=legacy&mode.door=bridge&was.mode.door=bridge&mode.yard=bridge&was.mode.yard=bridge")
+	cfg, _ = config.LoadRaw(path)
+	if !slices.Equal(cfg.HomeKit.HKSV, []string{"door"}) || len(cfg.HomeKit.HKSV3) != 0 || !slices.Equal(cfg.HomeKit.Standalone, []string{"yard"}) {
+		t.Fatalf("a stale page: hksv %v, hksv3 %v, standalone %v", cfg.HomeKit.HKSV, cfg.HomeKit.HKSV3, cfg.HomeKit.Standalone)
+	}
+	postHomeKit(s, "/settings/homekit/cameras", "cam=yard&hksv.yard=v3&was.hksv.yard=off")
+	postHomeKit(s, "/settings/homekit", "on=1&name=Shop&port=51900")
+	cfg, _ = config.LoadRaw(path)
+	if !slices.Equal(cfg.HomeKit.HKSV, []string{"door"}) || !slices.Equal(cfg.HomeKit.Standalone, []string{"yard"}) {
+		t.Fatalf("the main form lost the lists: hksv %v, standalone %v", cfg.HomeKit.HKSV, cfg.HomeKit.Standalone)
+	}
+}
+
+// A standalone camera's reset needs the box ticked, and names the camera.
+func TestTheHomeKitPageResetsAStandaloneCamera(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(path, []byte("listen = \"0.0.0.0:8560\"\n\n[control]\nlisten = \"0.0.0.0:8562\"\nallow_no_password = true\n\n[homekit]\n"), 0o600)
+	s := newTestServer(t, noCamera(Options{ConfigPath: path, AllowNoPassword: true}))
+	hk := &fakeHomeKit{}
+	s.SetHomeKit(hk)
+	t.Cleanup(func() {
+		s.SetAlertListener(nil)
+		s.syncRelay()
+	})
+	req := func(form string) {
+		r := httptest.NewRequest(http.MethodPost, "/settings/homekit/reset-camera", strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		s.serveHomeKitResetCamera(httptest.NewRecorder(), r)
+	}
+	req("camera=door")
+	req("camera=door&sure=1")
+	if !slices.Equal(hk.resetCams, []string{"door"}) {
+		t.Fatalf("reset %v", hk.resetCams)
 	}
 }

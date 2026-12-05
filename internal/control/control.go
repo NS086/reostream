@@ -544,6 +544,7 @@ var routePatterns = []string{
 	"GET /settings/homekit",
 	"POST /settings/homekit",
 	"POST /settings/homekit/reset",
+	"POST /settings/homekit/reset-camera",
 	"POST /settings/homekit/cameras",
 	"POST /settings/nvr",
 	"POST /cameras/{name}/netport",
@@ -648,6 +649,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /settings/homekit", s.wrap(http.HandlerFunc(s.serveHomeKitPage)))
 	mux.Handle("POST /settings/homekit", s.wrap(http.HandlerFunc(s.saveHomeKitPage)))
 	mux.Handle("POST /settings/homekit/reset", s.wrap(http.HandlerFunc(s.serveHomeKitReset)))
+	mux.Handle("POST /settings/homekit/reset-camera", s.wrap(http.HandlerFunc(s.serveHomeKitResetCamera)))
 	mux.Handle("POST /settings/homekit/cameras", s.wrap(http.HandlerFunc(s.saveHomeKitCameras)))
 	mux.Handle("POST /settings/nvr", s.wrap(http.HandlerFunc(s.serveNVR)))
 	mux.Handle("GET /password", s.wrap(http.HandlerFunc(s.servePasswordPage)))

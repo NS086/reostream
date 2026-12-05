@@ -21,6 +21,7 @@ type HomeKit interface {
 	Apply(cfg *config.Config) error
 	Status() homekit.Status
 	Reset() error
+	ResetStandalone(camera string) error
 	Alert(camera, kind string, on bool)
 }
 
@@ -63,15 +64,16 @@ func (s *Server) syncHomeKit() {
 }
 
 type homeKitPage struct {
-	Title   string
-	Flash   *Flash
-	Status  homekit.Status
-	Name    string
-	Port    int
-	Config  bool // the config has a [homekit] section
-	QR      template.HTML
-	Default int
-	Cameras []homeKitCamera
+	Title      string
+	Flash      *Flash
+	Status     homekit.Status
+	Name       string
+	Port       int
+	Config     bool // the config has a [homekit] section
+	QR         template.HTML
+	Default    int
+	Cameras    []homeKitCamera
+	Standalone []homeKitStandalone
 }
 
 // homeKitCamera is one camera's row in the live view list.
@@ -80,6 +82,63 @@ type homeKitCamera struct {
 	HasMain bool // runs a main stream, so there is a choice
 	HasSub  bool
 	Main    bool // homekit_main
+	// HKSV is "off", "legacy" or "v3", from [homekit] hksv and hksv3.
+	HKSV string
+	// Standalone is the camera's entry in [homekit] standalone.
+	Standalone bool
+	// Pairing is a standalone camera's pairing, once it runs.
+	Pairing *homeKitStandalone
+}
+
+// homeKitStandalone is a standalone camera's pairing box.
+type homeKitStandalone struct {
+	homekit.StandaloneStatus
+	QR template.HTML
+}
+
+// inList reports whether a [homekit] camera list names camera, or is "*".
+func inList(list []string, camera string) bool {
+	return slices.Contains(list, camera) || slices.Contains(list, "*")
+}
+
+// hksvMode is camera's HomeKit Secure Video mode: HKSV3 wins over legacy.
+func hksvMode(hk config.HomeKitConfig, camera string) string {
+	switch {
+	case inList(hk.HKSV3, camera):
+		return "v3"
+	case inList(hk.HKSV, camera):
+		return "legacy"
+	}
+	return "off"
+}
+
+// homeKitSection writes the [homekit] section for hk.
+func homeKitSection(hk config.HomeKitConfig) string {
+	var b strings.Builder
+	b.WriteString("[homekit]\n")
+	if hk.Name != "" {
+		fmt.Fprintf(&b, "name = %q\n", hk.Name)
+	}
+	if hk.Port != 0 {
+		fmt.Fprintf(&b, "port = %d\n", hk.Port)
+	}
+	if hk.Pin != "" {
+		fmt.Fprintf(&b, "pin = %q\n", hk.Pin)
+	}
+	for _, l := range []struct {
+		key  string
+		list []string
+	}{{"hksv", hk.HKSV}, {"hksv3", hk.HKSV3}, {"standalone", hk.Standalone}} {
+		if len(l.list) == 0 {
+			continue
+		}
+		q := make([]string, len(l.list))
+		for i, v := range l.list {
+			q[i] = strconv.Quote(v)
+		}
+		fmt.Fprintf(&b, "%s = [%s]\n", l.key, strings.Join(q, ", "))
+	}
+	return b.String()
 }
 
 func (s *Server) serveHomeKitPage(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +153,7 @@ func (s *Server) serveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 			page.Cameras = append(page.Cameras, homeKitCamera{
 				Name: c.Name, Main: c.HomeKitMain,
 				HasMain: slices.Contains(c.Streams, "main"), HasSub: slices.Contains(c.Streams, "sub"),
+				HKSV: hksvMode(*cfg.HomeKit, c.Name), Standalone: inList(cfg.HomeKit.Standalone, c.Name),
 			})
 		}
 	}
@@ -101,6 +161,20 @@ func (s *Server) serveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 		page.Status = hk.Status()
 		if page.Status.On && !page.Status.Paired {
 			page.QR = qrSVG(page.Status.SetupURI)
+		}
+		for _, sa := range page.Status.Standalone {
+			box := homeKitStandalone{StandaloneStatus: sa}
+			if !sa.Paired {
+				box.QR = qrSVG(sa.SetupURI)
+			}
+			page.Standalone = append(page.Standalone, box)
+		}
+		for i := range page.Cameras {
+			for j := range page.Standalone {
+				if page.Standalone[j].Name == page.Cameras[i].Name {
+					page.Cameras[i].Pairing = &page.Standalone[j]
+				}
+			}
 		}
 	}
 	s.render(w, r, "homekit.html", page)
@@ -123,20 +197,14 @@ func (s *Server) saveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		var section string
 		if on {
-			var b strings.Builder
-			b.WriteString("[homekit]\n")
-			if name != "" {
-				fmt.Fprintf(&b, "name = %q\n", name)
+			// The code, and the camera lists set below on this page, are
+			// kept: this form has no boxes for them.
+			hk := config.HomeKitConfig{}
+			if cfg, err := config.LoadRaw(s.opts.ConfigPath); err == nil && cfg.HomeKit != nil {
+				hk = *cfg.HomeKit
 			}
-			if port != 0 {
-				fmt.Fprintf(&b, "port = %d\n", port)
-			}
-			// A code set in the file by hand is kept; the page never
-			// shows a box for it.
-			if cfg, err := config.LoadRaw(s.opts.ConfigPath); err == nil && cfg.HomeKit != nil && cfg.HomeKit.Pin != "" {
-				fmt.Fprintf(&b, "pin = %q\n", cfg.HomeKit.Pin)
-			}
-			section = b.String()
+			hk.Name, hk.Port = name, port
+			section = homeKitSection(hk)
 		}
 		if on || hasSection(text, "homekit") {
 			_, err = s.writeAndApply(upsertSection(text, "homekit", section))
@@ -151,12 +219,23 @@ func (s *Server) saveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/settings/homekit", http.StatusSeeOther)
 }
 
-// saveHomeKitCameras sets each listed camera's homekit_main from its box.
-// The form lists every camera it showed in "cam", so one left unticked is
-// turned off and one added since the page loaded is left alone.
+// saveHomeKitCameras saves the camera table: each row's live view stream
+// (homekit_main), how it is published (the standalone list) and its
+// HomeKit Secure Video mode (the hksv and hksv3 lists). The form names
+// every camera it showed in "cam"; a camera added since the page loaded is
+// left as it is. Each select carries the value the page showed beside it
+// ("was."), and only a value changed on the page is saved: a page loaded
+// before config.toml changed must not put the old values back.
 func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
-	shown, main := r.Form["cam"], r.Form["main"]
+	shown := r.Form["cam"]
+	// edited is the value the form sets field.camera to, if it was changed
+	// on the page.
+	edited := func(field, camera string) (string, bool) {
+		v := r.FormValue(field + "." + camera)
+		was, ok := r.Form["was."+field+"."+camera]
+		return v, v != "" && slices.Contains(shown, camera) && (!ok || was[0] != v)
+	}
 	text, err := loadRawConfig(s.opts.ConfigPath)
 	var cfg *config.Config
 	if err == nil {
@@ -165,10 +244,11 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 	changed := false
 	if err == nil {
 		for _, cam := range cfg.Cameras {
-			if !slices.Contains(shown, cam.Name) {
+			live, ok := edited("live", cam.Name)
+			if !ok {
 				continue
 			}
-			want := slices.Contains(main, cam.Name)
+			want := live == "main"
 			if cam.HomeKitMain == want {
 				continue
 			}
@@ -179,6 +259,44 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 			changed = true
 		}
 	}
+	if err == nil && cfg.HomeKit != nil && len(shown) > 0 {
+		hk := *cfg.HomeKit
+		var all []string
+		for _, c := range cfg.Cameras {
+			if !c.Sleeps() {
+				all = append(all, c.Name)
+			}
+		}
+		set := func(list *[]string, field, value string) {
+			on := func(n string) (bool, bool) {
+				v, ok := edited(field, n)
+				return v == value, ok
+			}
+			// "*" written by hand stands for every camera: spell it out so
+			// one camera can be taken off it.
+			var out []string
+			if slices.Contains(*list, "*") {
+				out = append(out, all...)
+			} else {
+				out = append(out, *list...)
+			}
+			out = slices.DeleteFunc(out, func(n string) bool { in, ok := on(n); return ok && !in })
+			for _, n := range shown {
+				if in, ok := on(n); ok && in && !slices.Contains(out, n) {
+					out = append(out, n)
+				}
+			}
+			slices.Sort(out)
+			if !slices.Equal(out, *list) {
+				*list = out
+				changed = true
+			}
+		}
+		set(&hk.Standalone, "mode", "standalone")
+		set(&hk.HKSV, "hksv", "legacy")
+		set(&hk.HKSV3, "hksv", "v3")
+		text = upsertSection(text, "homekit", homeKitSection(hk))
+	}
 	if err == nil && changed {
 		_, err = s.writeAndApply(text)
 	}
@@ -186,7 +304,7 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not saved: " + err.Error()})
 	} else {
 		s.syncHomeKit()
-		s.setFlash(w, r, Flash{Outcome: "confirmed", Message: "Saved. Close and reopen a camera in the Home app to see the change."})
+		s.setFlash(w, r, Flash{Outcome: "confirmed", Message: "Saved. A camera moved between the bridge and standalone, or given another Secure Video mode, has to be removed from the Home app and added again; a live view change shows the next time the camera is opened."})
 	}
 	http.Redirect(w, r, "/settings/homekit", http.StatusSeeOther)
 }
@@ -203,6 +321,25 @@ func (s *Server) serveHomeKitReset(w http.ResponseWriter, r *http.Request) {
 			s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not reset: " + err.Error()})
 		} else {
 			s.setFlash(w, r, Flash{Outcome: "confirmed", Message: "Reset. Remove the old bridge from the Home app, then add it again with the code below."})
+		}
+	}
+	http.Redirect(w, r, "/settings/homekit", http.StatusSeeOther)
+}
+
+// serveHomeKitResetCamera forgets one standalone camera's pairing.
+func (s *Server) serveHomeKitResetCamera(w http.ResponseWriter, r *http.Request) {
+	hk := s.homeKit()
+	camera := r.FormValue("camera")
+	switch {
+	case r.FormValue("sure") != "1":
+		s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not reset: tick the box to confirm"})
+	case hk == nil:
+		s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not reset: HomeKit is not running"})
+	default:
+		if err := hk.ResetStandalone(camera); err != nil {
+			s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not reset: " + err.Error()})
+		} else {
+			s.setFlash(w, r, Flash{Outcome: "confirmed", Message: "Reset " + camera + ". Remove it from the Home app if it is still there, then add it again with its QR code below."})
 		}
 	}
 	http.Redirect(w, r, "/settings/homekit", http.StatusSeeOther)

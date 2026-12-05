@@ -3,7 +3,7 @@
 {{template "flash" .Flash}}
 <section>
 <div class="sec-head"><h2>Apple Home</h2></div>
-<p class="hint">Puts the cameras in Apple's Home app as one bridge: live video and sound, talk, its still, and a motion sensor fed by the camera's own alerts. Battery cameras are left out, so viewing never wakes them.</p>
+<p class="hint">Puts the cameras in Apple's Home app: live video and sound, talk, stills, and a motion sensor fed by the camera's own alerts. Cameras sit behind one bridge unless set to standalone below, and each can record with HomeKit Secure Video. Battery cameras are left out, so viewing never wakes them.</p>
 <form method="post" action="{{base}}/settings/homekit">
 <label class="every"><input type="checkbox" name="on" value="1"{{if .Config}} checked{{end}}> Show the cameras in the Home app</label>
 <div class="events-row">
@@ -15,12 +15,21 @@
 </section>
 {{if .Cameras}}
 <section>
-<div class="sec-head"><h2>Live view</h2></div>
-<p class="hint">Each camera's live view in the Home app uses its sub stream, which suits a phone screen and stays smooth when you watch from away through a home hub. Tick a camera to send its main stream instead: sharper, at several times the bitrate. HomeKit plays only H.264, so a camera whose main stream is H.265 keeps using its sub stream.</p>
+<div class="sec-head"><h2>Cameras</h2></div>
+<p class="hint"><b>Live view</b>: the sub stream suits a phone and stays smooth from away; the main stream is sharper at several times the bitrate. Legacy HomeKit plays only H.264, so a camera whose main stream is H.265 keeps its sub stream there; HKSV3 plays H.265 too.<br>
+<b>Accessory</b>: on the bridge, or standalone: paired on its own with its own QR code below. HKSV3 is meant for standalone cameras.<br>
+<b>Secure Video</b>: record to iCloud through a home hub when the camera sees motion. Legacy suits cameras with an H.264 stream; HKSV3 (experimental) is Apple's newer service set, which also takes H.265. A camera changed here has to be removed from the Home app and added again.</p>
 <form method="post" action="{{base}}/settings/homekit/cameras">
-{{range .Cameras}}{{if and .HasMain .HasSub}}<input type="hidden" name="cam" value="{{.Name}}">{{end}}
-<label class="every"><input type="checkbox" name="main" value="{{.Name}}"{{if .Main}} checked{{end}}{{if not (and .HasMain .HasSub)}} disabled{{end}}> {{.Name}}: main stream{{if not .HasMain}} <span class="hint">(no main stream set up)</span>{{else if not .HasSub}} <span class="hint">(main is its only stream)</span>{{end}}</label>
-{{end}}<div class="buttonrow"><button type="submit">Save</button></div>
+<table class="nvr-table hk-cams">
+<tr><th>Camera</th><th>Live view</th><th>Accessory</th><th>Secure Video</th></tr>
+{{range .Cameras}}<tr>
+<td><input type="hidden" name="cam" value="{{.Name}}"><b>{{.Name}}</b>{{if .Pairing}}<br><span class="hint">{{if .Pairing.Paired}}paired, port {{.Pairing.Port}}{{else}}not paired yet: code below{{end}}</span>{{end}}</td>
+<td>{{if and .HasMain .HasSub}}<input type="hidden" name="was.live.{{.Name}}" value="{{if .Main}}main{{else}}sub{{end}}"><select name="live.{{.Name}}"><option value="sub"{{if not .Main}} selected{{end}}>Sub stream</option><option value="main"{{if .Main}} selected{{end}}>Main stream</option></select>{{else}}<span class="hint">{{if .HasMain}}main only{{else}}sub only{{end}}</span>{{end}}</td>
+<td><input type="hidden" name="was.mode.{{.Name}}" value="{{if .Standalone}}standalone{{else}}bridge{{end}}"><select name="mode.{{.Name}}"><option value="bridge"{{if not .Standalone}} selected{{end}}>On the bridge</option><option value="standalone"{{if .Standalone}} selected{{end}}>Standalone</option></select></td>
+<td><input type="hidden" name="was.hksv.{{.Name}}" value="{{.HKSV}}"><select name="hksv.{{.Name}}"><option value="off"{{if eq .HKSV "off"}} selected{{end}}>Off</option><option value="legacy"{{if eq .HKSV "legacy"}} selected{{end}}>HKSV (legacy)</option><option value="v3"{{if eq .HKSV "v3"}} selected{{end}}>HKSV3</option></select></td>
+</tr>
+{{end}}</table>
+<div class="buttonrow"><button type="submit">Save</button></div>
 </form>
 </section>
 {{end}}
@@ -47,6 +56,25 @@
 <div class="setting"><p>Cameras</p><div class="control"><span class="mono">{{len .Status.Cameras}}</span><span class="hint">{{range $i, $c := .Status.Cameras}}{{if $i}}, {{end}}{{$c}}{{end}}</span></div></div>
 <div class="setting"><p>Port</p><div class="control"><span class="mono">{{.Status.Port}}</span></div></div>
 </section>
+{{range .Standalone}}
+<section>
+<div class="sec-head"><h2>{{.Name}} (standalone): {{if .Paired}}paired{{else}}add to the Home app{{end}}</h2></div>
+{{if .Paired}}<p class="hint">A standalone accessory on port {{.Port}}, paired with a Home app. Its QR code shows here once it is not paired. Removed from the Home app but still shown as paired, or to add it again with new services: reset it, then add it again.</p>
+<form method="post" action="{{base}}/settings/homekit/reset-camera">
+<input type="hidden" name="camera" value="{{.Name}}">
+<label class="every"><input type="checkbox" name="sure" value="1" required> Forget {{.Name}}'s Home app pairing</label>
+<div class="buttonrow"><button type="submit" class="danger-btn">Reset {{.Name}}</button></div>
+</form>{{else}}
+<div class="hk-add">
+{{.QR}}
+<div>
+<p>A standalone accessory, added on its own: <b>+</b>, <b>Add Accessory</b>, and scan this code, or choose <b>{{.Name}}</b> under <b>More options</b> and enter:</p>
+<p class="hk-code mono">{{$.Status.Code}}</p>
+<p class="hint">Port {{.Port}}.</p>
+</div>
+</div>{{end}}
+</section>
+{{end}}
 <section>
 <div class="sec-head"><h2>Reset pairing</h2></div>
 <p class="hint">Forgets the Home app and gives the bridge a new identity, for a home that was deleted or a bridge that will not respond after the Home app lost it. The code stays the same. Afterwards remove the old bridge from the Home app and add it again; rooms and names are set up again there.</p>

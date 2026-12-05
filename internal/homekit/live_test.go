@@ -47,7 +47,7 @@ func TestLiveViewSendsTheCameraStreamOverSRTP(t *testing.T) {
 	req.add(3, addr.bytes())
 	req.add(4, crypto.bytes())
 	req.add(5, crypto.bytes())
-	if err := lc.setupEndpoints(req.bytes()); err != nil {
+	if err := lc.setupEndpoints(req.bytes(), nil); err != nil {
 		t.Fatal(err)
 	}
 	resp := parseTLV(lc.last)
@@ -175,4 +175,78 @@ func TestTLVLongValuesAreSplitAndJoined(t *testing.T) {
 	if !bytes.Equal(got.get(1), long) || got.byte(2) != 3 {
 		t.Fatalf("%d bytes back, type 2 %d", len(got.get(1)), got.byte(2))
 	}
+}
+
+// Media asked for at an address no local network reaches goes to the
+// HomeKit connection's own address when that one is local.
+func TestMediaTargetFallsBackToTheConnection(t *testing.T) {
+	lan := func(ip net.IP) bool {
+		return ip.Equal(net.ParseIP("192.0.2.10")) || ip.Equal(net.ParseIP("2001:db8::10"))
+	}
+	cases := []struct{ asked, from, want string }{
+		{"198.51.100.7", "192.0.2.10", "192.0.2.10"},     // VPN address: use the connection's
+		{"192.0.2.10", "192.0.2.10", "192.0.2.10"},       // the same
+		{"198.51.100.7", "203.0.113.5", "198.51.100.7"},  // neither local: as asked
+		{"198.51.100.7", "2001:db8::10", "198.51.100.7"}, // another family: as asked
+	}
+	for _, c := range cases {
+		if got := mediaTarget(net.ParseIP(c.asked), net.ParseIP(c.from), lan); !got.Equal(net.ParseIP(c.want)) {
+			t.Errorf("asked %s from %s: %s, want %s", c.asked, c.from, got, c.want)
+		}
+	}
+	if got := mediaTarget(net.ParseIP("198.51.100.7"), nil, lan); !got.Equal(net.ParseIP("198.51.100.7")) {
+		t.Errorf("no connection address: %s", got)
+	}
+}
+
+// A burst of packets is spread out: 40 packets take about 9 gaps.
+func TestPacerSpreadsABurst(t *testing.T) {
+	var p pacer
+	start := time.Now()
+	for i := 0; i < 40; i++ {
+		p.wait()
+	}
+	if d := time.Since(start); d < 8*paceGap || d > 40*paceGap {
+		t.Fatalf("40 packets took %v", d)
+	}
+}
+
+// A session set up and never started is let go at the next setup once it
+// is a minute old; a started one is kept.
+func TestUnstartedSetupsAreDropped(t *testing.T) {
+	lc := &liveCamera{name: "door", setup: map[string]*liveSession{}}
+	stale := &liveSession{id: "stale", created: time.Now().Add(-2 * setupUnstarted), done: make(chan struct{})}
+	stale.conn, _ = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	stale.aconn, _ = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	live := &liveSession{id: "live", created: stale.created, running: true, done: make(chan struct{})}
+	lc.setup["stale"], lc.setup["live"] = stale, live
+	if err := lc.setupEndpoints(setupRequest(t, "fresh"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if lc.setup["stale"] != nil || lc.setup["live"] == nil || lc.setup["fresh"] == nil {
+		t.Fatalf("sessions after setup: %v", lc.setup)
+	}
+	select {
+	case <-stale.done:
+	default:
+		t.Fatal("the stale session was not stopped")
+	}
+}
+
+// setupRequest is a SetupEndpoints write for session id, media to loopback.
+func setupRequest(t *testing.T, id string) []byte {
+	t.Helper()
+	var crypto, addr, req tlvWriter
+	crypto.add(1, []byte{0})
+	crypto.add(2, bytes.Repeat([]byte{7}, 16))
+	crypto.add(3, bytes.Repeat([]byte{9}, 14))
+	addr.add(1, []byte{0})
+	addr.add(2, []byte("127.0.0.1"))
+	addr.add(3, le16(40000))
+	addr.add(4, le16(40001))
+	req.add(1, []byte(id))
+	req.add(3, addr.bytes())
+	req.add(4, crypto.bytes())
+	req.add(5, crypto.bytes())
+	return req.bytes()
 }

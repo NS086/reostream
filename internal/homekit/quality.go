@@ -47,7 +47,7 @@ func (l *linkStats) take(plain []byte, ssrc uint32) {
 			}
 			l.reports.Add(1)
 			l.fraction.Store(uint32(b.FractionLost))
-			l.lost.Store(int64(b.TotalLost))
+			l.lost.Store(cumulativeLost(b.TotalLost))
 			l.jitter.Store(b.Jitter)
 			if f := uint32(b.FractionLost); f > l.worst.Load() {
 				l.worst.Store(f)
@@ -93,4 +93,14 @@ func readRTCP(conn *net.UDPConn, peer net.IP, in *srtp.Context, stats *linkStats
 		}
 		stats.take(plain, ssrc)
 	}
+}
+
+// cumulativeLost reads RTCP's cumulative packets lost, a signed 24 bit
+// count: duplicates make it negative, which is no loss, not 16 million.
+func cumulativeLost(v uint32) int64 {
+	n := int64(v & 0xffffff)
+	if n >= 1<<23 {
+		n -= 1 << 24
+	}
+	return max(n, 0)
 }

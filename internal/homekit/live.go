@@ -76,7 +76,7 @@ func attachLive(cam *accessory.Camera, name string, feed Feed, talk Talker, talk
 	sm.SetupEndpoints.SetValueRequestFunc = func(v interface{}, r *http.Request) (interface{}, int) {
 		b, err := tlvValue(v)
 		if err == nil {
-			err = lc.setupEndpoints(b)
+			err = lc.setupEndpoints(b, requestIP(r))
 		}
 		if err != nil {
 			log.Printf("homekit: %s: stream setup: %v", name, err)
@@ -111,6 +111,9 @@ func tlvValue(v interface{}) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
+// setupUnstarted is how long a session set up and never started is kept.
+const setupUnstarted = time.Minute
+
 // stopAll ends every session, when the bridge stops.
 func (lc *liveCamera) stopAll() {
 	lc.mu.Lock()
@@ -125,7 +128,7 @@ func (lc *liveCamera) stopAll() {
 // setupEndpoints answers a SetupEndpoints write: a socket on the address
 // the controller reaches, and the controller's own keys back, so one key
 // pair serves both directions.
-func (lc *liveCamera) setupEndpoints(req []byte) error {
+func (lc *liveCamera) setupEndpoints(req []byte, from net.IP) error {
 	t := parseTLV(req)
 	id := t.get(1)
 	addr := parseTLV(t.get(3))
@@ -137,6 +140,10 @@ func (lc *liveCamera) setupEndpoints(req []byte) error {
 	vport := int(addr.u16(3))
 	if ip == nil || vport == 0 {
 		return fmt.Errorf("controller address %q port %d", addr.get(2), vport)
+	}
+	if to := mediaTarget(ip, from, onLink); !to.Equal(ip) {
+		log.Printf("homekit: %s: the controller at %s asked for media at %s, which is on no network of this host; sending to %s", lc.name, from, ip, to)
+		ip = to
 	}
 	key, salt := video.get(2), video.get(3)
 	if video.byte(1) != 0 || len(key) != 16 || len(salt) != 14 {
@@ -177,6 +184,7 @@ func (lc *liveCamera) setupEndpoints(req []byte) error {
 		talk:      lc.talk,
 		talkSound: lc.tsnd,
 		talkRet:   lc.tret,
+		created:   time.Now(),
 		done:      make(chan struct{}),
 	}
 
@@ -201,6 +209,14 @@ func (lc *liveCamera) setupEndpoints(req []byte) error {
 	lc.mu.Lock()
 	if old := lc.setup[s.id]; old != nil {
 		defer old.stop("set up again")
+	}
+	// A setup the Home app never starts (it sets one up for a tile it then
+	// scrolls past) would keep its two sockets for good.
+	for id, old := range lc.setup {
+		if !old.running && time.Since(old.created) > setupUnstarted {
+			delete(lc.setup, id)
+			defer old.stop("never started")
+		}
 	}
 	lc.setup[s.id] = s
 	lc.last = w.bytes()
@@ -237,6 +253,9 @@ func (lc *liveCamera) selectStream(req []byte) error {
 			mtu = defaultMTU
 		}
 		s.started = time.Now()
+		lc.mu.Lock()
+		s.running = true
+		lc.mu.Unlock()
 		go lc.run(s, pt, mtu, parseAudioParams(t.get(3)))
 	case cmdEnd:
 		s.stop("the Home app ended it")
@@ -284,11 +303,17 @@ type liveSession struct {
 	talk      Talker
 	talkSound TalkSound
 	talkRet   TalkReturn
-	paused    atomic.Bool
-	heard     atomic.Int64 // unix nanos of the last SRTCP from the controller
-	started   time.Time
-	once      sync.Once
-	done      chan struct{}
+	// hevc sends H.265 (HKSV3's multi-tier RTP) rather than H.264.
+	hevc    bool
+	paused  atomic.Bool
+	heard   atomic.Int64 // unix nanos of the last SRTCP from the controller
+	started time.Time
+	// created is when it was set up; running, under liveCamera.mu, that
+	// it has been started.
+	created time.Time
+	running bool
+	once    sync.Once
+	done    chan struct{}
 }
 
 func (s *liveSession) stop(reason string) {
@@ -367,8 +392,14 @@ func (s *liveSession) send(feed Feed, pt uint8, mtu int, ap audioParams) string 
 		go readAudio(s.aconn, s.peer.IP, s.akey, s.asalt, &s.audio, s.assrc, s.camera, s.talk)
 	}
 
+	want := uint8(frames.CodecH264)
+	var pay interface {
+		Payload(mtu uint16, payload []byte) [][]byte
+	} = &codecs.H264Payloader{}
+	if s.hevc {
+		want, pay = frames.CodecH265, &codecs.H265Payloader{}
+	}
 	var (
-		pay       codecs.H264Payloader
 		seq       = uint16(randU32())
 		ts        = randU32()
 		lastMicro uint32
@@ -376,6 +407,12 @@ func (s *liveSession) send(feed Feed, pt uint8, mtu int, ap audioParams) string 
 		packets   uint32
 		octets    uint32
 		buf       []byte
+		pace      pacer
+		// HKSV3's clock: when the first frame went, its timestamp and
+		// the ticks since.
+		clockStart time.Time
+		clockBase  uint32
+		ticks      uint32
 	)
 	report := time.NewTicker(senderReportEvery)
 	defer report.Stop()
@@ -445,23 +482,34 @@ func (s *liveSession) send(feed Feed, pt uint8, mtu int, ap audioParams) string 
 			if rec.Kind != frames.KindKey && rec.Kind != frames.KindInter {
 				continue
 			}
-			if rec.Codec != frames.CodecH264 {
+			if rec.Codec != want {
 				// A camera whose sub stream is H.265 may still have an
-				// H.264 main stream; nothing has been sent yet, so the
-				// switch is invisible to the Home app.
+				// H.264 main stream, and the other way round; nothing has
+				// been sent yet, so the switch is invisible to the Home app.
 				cancel()
 				choice++
 				if records, cancel, ok = feed(s.camera, choice); !ok {
 					cancel = func() {}
+					if s.hevc {
+						return "no stream the camera runs is H.265, which HKSV3 live view plays; use legacy HKSV for this camera"
+					}
 					return "every stream the camera runs is H.265, and HomeKit plays only H.264; set its sub stream to H.264 in the camera's Encoding settings"
 				}
-				log.Printf("homekit: %s: that stream is H.265; sending the next one", s.camera)
+				log.Printf("homekit: %s: that stream is not %s; sending the next one", s.camera, map[bool]string{true: "H.265", false: "H.264"}[s.hevc])
 				first = true
 				continue
 			}
-			if first {
+			switch {
+			case first:
 				first = false
-			} else {
+				clockStart, clockBase = time.Now(), ts
+			case s.hevc:
+				// HKSV3: timestamps from this host's clock, one tick
+				// apart at least; the camera's
+				// own steps arrive in bursts after the relay.
+				ticks = max(ticks+1, uint32(time.Since(clockStart)*90/time.Millisecond))
+				ts = clockBase + ticks
+			default:
 				ts += rtpTicks(rec.Micros - lastMicro)
 			}
 			lastMicro = rec.Micros
@@ -472,6 +520,7 @@ func (s *liveSession) send(feed Feed, pt uint8, mtu int, ap audioParams) string 
 			// 10 byte SRTP tag; the MTU is for all of it.
 			payloads := pay.Payload(uint16(mtu-12-10), rec.Payload)
 			for i, p := range payloads {
+				pace.wait()
 				pkt := pionrtp.Packet{
 					Header: pionrtp.Header{
 						Version:        2,
@@ -505,6 +554,33 @@ func (s *liveSession) send(feed Feed, pt uint8, mtu int, ap audioParams) string 
 // rtpTicks turns the camera's microsecond step into 90 kHz ticks. A step
 // over two seconds is a gap or a camera clock that started over, and is
 // sent as one frame's worth so the picture does not freeze waiting for it.
+// pacer spreads a frame's packets out: a main stream keyframe is hundreds
+// of packets, and sent back to back they overflow the phone's Wi-Fi and
+// arrive with a fifth lost. paceBurst packets go at once, then the next
+// waits until paceGap after the burst before.
+type pacer struct {
+	next time.Time
+	n    int
+}
+
+const (
+	paceBurst = 4
+	paceGap   = time.Millisecond // 4 packets a millisecond: about 38 Mb/s
+)
+
+func (p *pacer) wait() {
+	if p.n++; p.n < paceBurst {
+		return
+	}
+	p.n = 0
+	now := time.Now()
+	if d := p.next.Sub(now); d > 0 {
+		time.Sleep(d)
+		now = p.next
+	}
+	p.next = now.Add(paceGap)
+}
+
 func rtpTicks(micros uint32) uint32 {
 	if micros > 2_000_000 {
 		return 90000 / 15
@@ -523,6 +599,46 @@ func randU32() uint32 {
 	var b [4]byte
 	rand.Read(b[:])
 	return binary.BigEndian.Uint32(b[:])
+}
+
+// requestIP is the address a HAP request came from, or nil.
+func requestIP(r *http.Request) net.IP {
+	if r == nil {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
+}
+
+// mediaTarget is where live view goes. An iPhone on a VPN, or with a second
+// interface, can ask for media at an address this host cannot reach while
+// its HomeKit connection comes from the local network: then the
+// connection's own address, of the same family, is used instead.
+func mediaTarget(asked, from net.IP, onLink func(net.IP) bool) net.IP {
+	if from == nil || asked.Equal(from) || (asked.To4() == nil) != (from.To4() == nil) {
+		return asked
+	}
+	if onLink(asked) || !onLink(from) {
+		return asked
+	}
+	return from
+}
+
+// onLink says whether ip is on a network one of this host's interfaces is on.
+func onLink(ip net.IP) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // localIPFor is the address of this host the controller reaches: the one
@@ -610,3 +726,14 @@ func (w *tlvWriter) bytes() []byte { return w.b }
 func le16(v int) []byte { return binary.LittleEndian.AppendUint16(nil, uint16(v)) }
 
 func le32(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+
+// addList writes items under one type, with the empty separator item
+// between them that a TLV list needs.
+func (w *tlvWriter) addList(typ byte, items [][]byte) {
+	for i, v := range items {
+		if i > 0 {
+			w.b = append(w.b, 0, 0)
+		}
+		w.add(typ, v)
+	}
+}

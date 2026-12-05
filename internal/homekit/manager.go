@@ -75,6 +75,16 @@ type Status struct {
 	Paired   bool
 	Cameras  []string
 	Err      string
+	// Standalone are the cameras published as accessories of their own.
+	Standalone []StandaloneStatus
+}
+
+// StandaloneStatus is one standalone camera's pairing.
+type StandaloneStatus struct {
+	Name     string
+	Port     int
+	SetupURI string
+	Paired   bool
 }
 
 // Apply follows cfg: starts, rebuilds or stops the bridge. It returns
@@ -146,6 +156,19 @@ func liveStreams(c config.Camera) []string {
 	return out
 }
 
+// recordStreams are the streams HomeKit Secure Video may record, in order:
+// the main stream first, for the picture a recording deserves, then the sub
+// stream, for a camera whose main stream is H.265.
+func recordStreams(c config.Camera) []string {
+	var out []string
+	for _, st := range []string{"main", "sub"} {
+		if slices.Contains(c.Streams, st) {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
 // start builds and runs the bridge for m.cfg. Called with m.op held.
 func (m *Manager) start() error {
 	m.mu.Lock()
@@ -156,14 +179,19 @@ func (m *Manager) start() error {
 	m.loadSpeakers()
 	hk := m.cfg.HomeKit
 	streams := map[string][]string{}
+	recStreams := map[string][]string{}
 	var cams []Camera
 	for _, c := range m.cfg.Cameras {
 		if c.Sleeps() {
 			continue
 		}
 		has, known := m.speakers[c.Name]
-		cams = append(cams, Camera{Name: c.Name, Motion: reportsMotion(c), Doorbell: m.bells[c.Name], NoSpeaker: known && !has})
+		cams = append(cams, Camera{Name: c.Name, Motion: reportsMotion(c), Doorbell: m.bells[c.Name], NoSpeaker: known && !has,
+			HKSV:       slices.Contains(hk.HKSV, c.Name) || slices.Contains(hk.HKSV, "*") || slices.Contains(hk.HKSV3, c.Name) || slices.Contains(hk.HKSV3, "*"),
+			HKSV3:      slices.Contains(hk.HKSV3, c.Name) || slices.Contains(hk.HKSV3, "*"),
+			Standalone: slices.Contains(hk.Standalone, c.Name) || slices.Contains(hk.Standalone, "*")})
 		streams[c.Name] = liveStreams(c)
+		recStreams[c.Name] = recordStreams(c)
 	}
 	opts := Options{
 		Dir: m.opts.Dir, Name: hk.Name, Port: hk.Port, Pin: hk.Pin,
@@ -172,6 +200,13 @@ func (m *Manager) start() error {
 	if sub := m.opts.Subscribe; sub != nil {
 		opts.Feed = func(camera string, choice int) (<-chan []byte, func(), bool) {
 			sts := streams[camera]
+			if choice >= len(sts) {
+				return nil, nil, false
+			}
+			return sub(camera, sts[choice])
+		}
+		opts.RecordFeed = func(camera string, choice int) (<-chan []byte, func(), bool) {
+			sts := recStreams[camera]
 			if choice >= len(sts) {
 				return nil, nil, false
 			}
@@ -378,7 +413,12 @@ func (m *Manager) Status() Status {
 	st.Name, st.Port = b.opts.Name, b.opts.Port
 	st.Code, st.SetupURI, st.Paired = b.Pin(), b.SetupURI(), b.Paired()
 	for _, c := range b.opts.Cameras {
-		st.Cameras = append(st.Cameras, c.Name)
+		if !c.Standalone {
+			st.Cameras = append(st.Cameras, c.Name)
+		}
+	}
+	for _, sa := range b.alone {
+		st.Standalone = append(st.Standalone, StandaloneStatus{Name: sa.name, Port: sa.port, SetupURI: setupURIFor(b.pin, sa.srv.SetupId, uint64(sa.category)), Paired: sa.srv.IsPaired()})
 	}
 	return st
 }
@@ -417,16 +457,45 @@ func (m *Manager) Reset() error {
 	return m.start()
 }
 
-// setupURI is the X-HM:// payload a Home app scans: version 0, category
-// bridge (2), reachable over IP (flag 2) and the setup code, in base 36,
-// then the setup id that the bridge's mDNS "sh" record hashes.
-func setupURI(code, setupID string) string {
+// Accessory categories in a setup URI.
+const (
+	categoryBridge   = 2
+	categoryIPCamera = 17
+)
+
+// setupURI is the bridge's X-HM:// payload.
+func setupURI(code, setupID string) string { return setupURIFor(code, setupID, categoryBridge) }
+
+// ResetStandalone forgets a standalone camera's pairings and identity, so
+// it can be added to the Home app again: for one removed there while
+// reostream could not hear it, which then still counts itself paired.
+func (m *Manager) ResetStandalone(camera string) error {
+	m.op.Lock()
+	defer m.op.Unlock()
+	m.mu.Lock()
+	off := m.cfg == nil || m.cfg.HomeKit == nil
+	m.mu.Unlock()
+	if off {
+		return errors.New("HomeKit is off")
+	}
+	m.stop()
+	if err := os.RemoveAll(filepath.Join(m.opts.Dir, "standalone", safeFileName(camera))); err != nil {
+		return fmt.Errorf("homekit: reset %s: %w", camera, err)
+	}
+	log.Printf("homekit: %s: standalone pairing and identity reset; remove it from the Home app if it is still there, and add it again", camera)
+	return m.start()
+}
+
+// setupURIFor is the X-HM:// payload a Home app scans: version 0, the
+// accessory category, reachable over IP (flag 2) and the setup code, in
+// base 36, then the setup id that the accessory's mDNS "sh" record hashes.
+func setupURIFor(code, setupID string, category uint64) string {
 	var n uint64
 	for _, r := range code {
 		n = n*10 + uint64(r-'0')
 	}
-	const categoryBridge, flagIP = 2, 2
-	n |= flagIP<<27 | categoryBridge<<31
+	const flagIP = 2
+	n |= flagIP<<27 | category<<31
 	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	var b [9]byte
 	for i := 8; i >= 0; i-- {

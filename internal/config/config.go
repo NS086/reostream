@@ -190,6 +190,16 @@ type HomeKitConfig struct {
 	// Pin is the 8 digit setup code. Empty has reostream make one and
 	// keep it with the pairing keys.
 	Pin string
+	// HKSV lists the cameras that get HomeKit Secure Video recording; "*"
+	// is every camera on the bridge.
+	HKSV []string `toml:"hksv"`
+	// HKSV3 lists the cameras that record with HomeKit Secure Video 3, the
+	// newer service set that also streams H.265 to the Home app; a camera
+	// named in both lists uses HKSV3. "*" is every camera.
+	HKSV3 []string `toml:"hksv3"`
+	// Standalone lists the cameras published as accessories of their own
+	// rather than behind the bridge; "*" is every camera.
+	Standalone []string `toml:"standalone"`
 }
 
 // homeKitWeakPins are the setup codes the HomeKit spec forbids.

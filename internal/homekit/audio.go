@@ -42,6 +42,17 @@ type audioParams struct {
 	pt      uint8
 	ptimeMS int
 	bitrate int // bits per second
+	// clock is the RTP clock rate: audioRate, or 48000 for HKSV3, whose
+	// Opus runs on the 48 kHz clock of RFC 7587 at any sample rate.
+	clock int
+}
+
+// tsPerSample is how far the RTP clock moves for one 16 kHz sample.
+func (p audioParams) tsPerSample() uint32 {
+	if p.clock <= audioRate {
+		return 1
+	}
+	return uint32(p.clock / audioRate)
 }
 
 // codecAACELD is what a Home app asks for when it added the cameras under
@@ -198,7 +209,7 @@ func (a *audioOut) due(ts uint32) time.Time {
 	if !a.paced {
 		a.paced, a.start, a.startTS = true, now.Add(paceLead), ts
 	}
-	at := a.start.Add(time.Duration(ts-a.startTS) * time.Second / audioRate)
+	at := a.start.Add(time.Duration(ts-a.startTS) * time.Second / time.Duration(audioRate*a.p.tsPerSample()))
 	if at.Before(now.Add(-paceLate)) || at.After(now.Add(paceEarly)) {
 		a.restarts++
 		a.start, a.startTS = now, ts
@@ -276,7 +287,7 @@ func (a *audioOut) addPCM(pcm []int16, send bool) error {
 				return err
 			}
 		}
-		a.ts += uint32(a.frame)
+		a.ts += uint32(a.frame) * a.p.tsPerSample()
 		a.pcm = a.pcm[a.frame:]
 	}
 	// Keep the buffer's backing array from growing without end.

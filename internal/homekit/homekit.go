@@ -58,6 +58,15 @@ type Camera struct {
 	// Speaker service, so the Home app shows it no talk button. The zero
 	// value, a camera not heard from yet, keeps the button.
 	NoSpeaker bool
+	// HKSV gives the camera HomeKit Secure Video recording (hksv.go).
+	HKSV bool
+	// HKSV3 uses HomeKit Secure Video 3 rather than the legacy services
+	// (hksv3.go); it implies HKSV.
+	HKSV3 bool
+	// Standalone publishes the camera as an accessory of its own, with
+	// its own pairing and port, rather than behind the bridge. Some homes
+	// only record HKSV from cameras published that way.
+	Standalone bool
 }
 
 // Options are what Run needs.
@@ -74,6 +83,9 @@ type Options struct {
 	Snap func(ctx context.Context, camera, stream string) ([]byte, error)
 	// Feed is the camera's video for live view; nil offers stills only.
 	Feed Feed
+	// RecordFeed is the camera's video for HomeKit Secure Video, in the
+	// order its streams are tried; nil uses Feed.
+	RecordFeed Feed
 	// Talk opens a camera's speaker for the Home app's talk button; nil
 	// leaves the button out.
 	Talk Talker
@@ -98,6 +110,8 @@ type Bridge struct {
 	live    []*liveCamera
 	motion  map[string]*service.MotionSensor
 	bells   map[string]*service.Doorbell
+	hksv    []*hksvCamera
+	alone   []*standalone
 	alertMu sync.Mutex
 	alerts  map[string]map[string]bool // camera -> the alert kinds on now
 	// shown holds the cameras whose first still has gone out, logged once
@@ -164,7 +178,8 @@ func New(opts Options) (*Bridge, error) {
 			return nil, err
 		}
 		b.byAid[cam.Id] = c.Name
-		b.live = append(b.live, attachLive(cam, c.Name, opts.Feed, opts.Talk, opts.TalkSound, opts.TalkReturn))
+		lc := attachLive(cam, c.Name, opts.Feed, opts.Talk, opts.TalkSound, opts.TalkReturn)
+		b.live = append(b.live, lc)
 		// The Home app shows its talk button only for a camera with a
 		// speaker service. Whether the camera has a speaker is known only
 		// once a stream has connected, which may be after the bridge is
@@ -174,7 +189,10 @@ func New(opts Options) (*Bridge, error) {
 		// the phone; the Home app wants it beside the speaker before it
 		// shows the talk button (12-01: with the speaker alone, no button).
 		cam.AddS(service.NewMicrophone().S)
-		if opts.Talk != nil && !c.NoSpeaker {
+		// An HKSV3 camera always has one: Apple's HKSV3 cameras do, and
+		// iOS showed one without it as No Response and never connected
+		// (12-05). Talk to a camera with no speaker fails on its own.
+		if opts.Talk != nil && (!c.NoSpeaker || c.HKSV3) {
 			cam.AddS(service.NewSpeaker().S)
 		}
 		// On the camera accessory itself, so the Home app ties the
@@ -186,13 +204,54 @@ func New(opts Options) (*Bridge, error) {
 			// the service alone, a press notified nothing (12-01).
 			db := service.NewDoorbell()
 			db.S.Primary = true
+			// And a video doorbell's category: a standalone one is
+			// published, and set up, as one.
+			cam.A.Type = accessory.TypeVideoDoorbell
 			cam.AddS(db.S)
 			b.bells[c.Name] = db
 		}
+		var ms *service.MotionSensor
 		if c.Motion {
-			ms := service.NewMotionSensor()
+			ms = service.NewMotionSensor()
 			cam.AddS(ms.S)
 			b.motion[c.Name] = ms
+		}
+		if c.HKSV {
+			feed := opts.RecordFeed
+			if feed == nil {
+				feed = opts.Feed
+			}
+			if !c.Motion && !c.Doorbell {
+				log.Printf("homekit: %s: HomeKit Secure Video is on, but no motion reaches reostream from this camera, so nothing will start a recording", c.Name)
+			}
+			var sa *standalone
+			if c.Standalone {
+				sa = &standalone{}
+			}
+			h := attachHKSV(cam, ms, c.Name, opts.Dir, feed, c.Doorbell, c.HKSV3, func(r *http.Request) ([32]byte, bool) {
+				if sa != nil {
+					return sa.srv.SharedKey(r)
+				}
+				return b.srv.SharedKey(r)
+			})
+			b.hksv = append(b.hksv, h)
+			if c.HKSV3 {
+				attachHKSV3(cam, h, ms, lc)
+				if sa == nil {
+					log.Printf("homekit: %s: HKSV3 on a bridged camera; it works best standalone", c.Name)
+				}
+			}
+			if sa != nil {
+				if err := b.publishAlone(sa, cam, c.Name, aids[c.Name]); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		} else if c.Standalone {
+			if err := b.publishAlone(&standalone{}, cam, c.Name, aids[c.Name]); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		cams = append(cams, cam.A)
 	}
@@ -200,6 +259,14 @@ func New(opts Options) (*Bridge, error) {
 	haplog.Info.SetOutput(prefixed{"homekit: "})
 	haplog.Info.SetFlags(0)
 	haplog.Info.SetPrefix("")
+	// REOSTREAM_HOMEKIT_DEBUG=1 logs every HAP request and characteristic
+	// read and write, for finding out what a Home app or hub refuses. It
+	// includes live view's SRTP keys, so leave it off otherwise.
+	if os.Getenv("REOSTREAM_HOMEKIT_DEBUG") == "1" {
+		haplog.Debug.SetOutput(prefixed{"homekit debug: "})
+		haplog.Debug.SetFlags(0)
+		haplog.Debug.SetPrefix("")
+	}
 	srv, err := hap.NewServer(hap.NewFsStore(opts.Dir), bridge.A, cams...)
 	if err != nil {
 		return nil, fmt.Errorf("homekit: %w", err)
@@ -207,7 +274,9 @@ func New(opts Options) (*Bridge, error) {
 	srv.Pin = pin
 	srv.SetupId = sid
 	srv.Addr = net.JoinHostPort("", strconv.Itoa(opts.Port))
-	srv.ServeMux().HandleFunc("/resource", b.serveResource)
+	srv.ServeMux().HandleFunc("/resource", func(w http.ResponseWriter, r *http.Request) {
+		b.serveResource(w, r, srv, b.lookupAid)
+	})
 	b.srv = srv
 	return b, nil
 }
@@ -241,6 +310,12 @@ func (b *Bridge) Alert(camera, kind string, on bool) {
 	ms.MotionDetected.SetValue(len(b.alerts[camera]) > 0)
 }
 
+// lookupAid names the bridged camera with accessory id aid.
+func (b *Bridge) lookupAid(aid uint64) (string, bool) {
+	name, ok := b.byAid[aid]
+	return name, ok
+}
+
 // holds reports whether camera is on the bridge.
 func (b *Bridge) holds(camera string) bool {
 	_, ok := b.camera(camera)
@@ -272,17 +347,72 @@ func (b *Bridge) Run(ctx context.Context) error {
 	if b.Paired() {
 		state = "paired"
 	}
-	log.Printf("homekit: bridge %q on port %d with %d cameras, %s", b.opts.Name, b.opts.Port, len(b.opts.Cameras), state)
+	log.Printf("homekit: bridge %q on port %d with %d cameras, %s", b.opts.Name, b.opts.Port, len(b.opts.Cameras)-len(b.alone), state)
 	defer func() {
 		for _, lc := range b.live {
 			lc.stopAll()
 		}
+		for _, h := range b.hksv {
+			h.stop()
+		}
 	}()
+	for _, h := range b.hksv {
+		h.follow()
+	}
+	for _, sa := range b.alone {
+		go func() {
+			if err := sa.srv.ListenAndServe(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("homekit: %s: %v", sa.name, err)
+			}
+		}()
+	}
 	err := b.srv.ListenAndServe(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}
 	return err
+}
+
+// standalone is a camera published as an accessory of its own.
+type standalone struct {
+	name     string
+	srv      *hap.Server
+	port     int
+	category byte
+}
+
+// publishAlone gives cam a HAP server of its own. Its pairing keys live in
+// <dir>/standalone/<camera>; its port is the bridge's plus the camera's
+// accessory id less one, so it stays the same across restarts; its setup
+// code is the bridge's.
+func (b *Bridge) publishAlone(sa *standalone, cam *accessory.Camera, name string, aid uint64) error {
+	dir := filepath.Join(b.opts.Dir, "standalone", safeFileName(name))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("homekit: %w", err)
+	}
+	sid, err := setupID(dir)
+	if err != nil {
+		return err
+	}
+	cam.Id = 1
+	srv, err := hap.NewServer(hap.NewFsStore(dir), cam.A)
+	if err != nil {
+		return fmt.Errorf("homekit: %s: %w", name, err)
+	}
+	sa.name, sa.srv, sa.port, sa.category = name, srv, b.opts.Port+int(aid)-1, cam.A.Type
+	srv.Pin = b.pin
+	srv.SetupId = sid
+	srv.Addr = net.JoinHostPort("", strconv.Itoa(sa.port))
+	srv.ServeMux().HandleFunc("/resource", func(w http.ResponseWriter, r *http.Request) {
+		b.serveResource(w, r, srv, func(uint64) (string, bool) { return name, true })
+	})
+	state := "not paired yet: add it in the Home app with the code " + b.Pin() + " (setup URI " + setupURIFor(b.pin, sid, uint64(sa.category)) + ")"
+	if srv.IsPaired() {
+		state = "paired"
+	}
+	log.Printf("homekit: %s: a standalone accessory on port %d, %s", name, sa.port, state)
+	b.alone = append(b.alone, sa)
+	return nil
 }
 
 // describeStreams fills in what the camera can stream, which the Home app
@@ -327,8 +457,8 @@ type resourceRequest struct {
 	Aid    uint64 `json:"aid"`
 }
 
-func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request) {
-	if !b.srv.IsAuthorized(r) {
+func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request, srv *hap.Server, lookup func(uint64) (string, bool)) {
+	if !srv.IsAuthorized(r) {
 		http.Error(w, "not paired", http.StatusForbidden)
 		return
 	}
@@ -337,7 +467,7 @@ func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	name, ok := b.byAid[req.Aid]
+	name, ok := lookup(req.Aid)
 	if !ok {
 		http.Error(w, "no such camera", http.StatusNotFound)
 		return
