@@ -1659,7 +1659,10 @@ section > .live-url { width: 100%; grid-template-columns: 1fr auto; }
 .nvr-table td { padding: 8px; border-bottom: 1px solid var(--line-soft); }
 .hk-cams { font-size: 13.5px; }
 .hk-cams td { vertical-align: middle; }
-.hk-cams select { min-width: 150px; }
+.hk-cams select { min-width: 0; width: 100%; max-width: 170px; }
+.hk-cams td.hk-tick { text-align: center; }
+.hk-cams th:last-child { text-align: center; }
+.hk-table-wrap { overflow-x: auto; }
 @media (max-width: 720px) { .nvr-table { display: block; overflow-x: auto; white-space: nowrap; } }
 
 /* Logs */

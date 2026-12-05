@@ -19,20 +19,20 @@
 <p class="hint"><b>Live view</b>: the sub stream suits a phone and stays smooth from away; the main stream is sharper at several times the bitrate. Legacy HomeKit plays only H.264, so a camera whose main stream is H.265 keeps its sub stream there; HKSV3 plays H.265 too.<br>
 <b>Accessory</b>: on the bridge, or standalone: paired on its own with its own QR code below. HKSV3 is meant for standalone cameras.<br>
 <b>Talk</b>: the Home app's talk button, shown for a camera that says it has a speaker; set it here if the camera gets that wrong. An HKSV3 camera always shows it: the Home app does not play HKSV3 live view without it.<br>
-<b>Doorbell</b>: a doorbell gets the Home app's doorbell notification and HomePod chime. reostream learns it from the camera's first press; set it here to have it from the start. Changing either means removing the camera from the Home app and adding it again.<br>
+<b>Doorbell</b>: ticked, the camera gets the Home app's doorbell notification and HomePod chime. reostream ticks it at the camera's first press; tick it to have it from the start. Changing either means removing the camera from the Home app and adding it again.<br>
 <b>Secure Video</b>: record to iCloud through a home hub when the camera sees motion. Legacy suits cameras with an H.264 stream; HKSV3 (experimental) is Apple's newer service set, which also takes H.265. A camera changed here has to be removed from the Home app and added again.</p>
 <form method="post" action="{{base}}/settings/homekit/cameras">
-<table class="nvr-table hk-cams">
+<div class="hk-table-wrap"><table class="nvr-table hk-cams">
 <tr><th>Camera</th><th>Live view</th><th>Accessory</th><th>Secure Video</th><th>Talk</th><th>Doorbell</th></tr>
 {{range .Cameras}}<tr>
 <td><input type="hidden" name="cam" value="{{.Name}}"><b>{{.Name}}</b>{{if .Pairing}}<br><span class="hint">{{if .Pairing.Paired}}paired, port {{.Pairing.Port}}{{else}}not paired yet: code below{{end}}</span>{{end}}</td>
 <td>{{if and .HasMain .HasSub}}<input type="hidden" name="was.live.{{.Name}}" value="{{if .Main}}main{{else}}sub{{end}}"><select name="live.{{.Name}}"><option value="sub"{{if not .Main}} selected{{end}}>Sub stream</option><option value="main"{{if .Main}} selected{{end}}>Main stream</option></select>{{else}}<span class="hint">{{if .HasMain}}main only{{else}}sub only{{end}}</span>{{end}}</td>
 <td><input type="hidden" name="was.mode.{{.Name}}" value="{{if .Standalone}}standalone{{else}}bridge{{end}}"><select name="mode.{{.Name}}"><option value="bridge"{{if not .Standalone}} selected{{end}}>On the bridge</option><option value="standalone"{{if .Standalone}} selected{{end}}>Standalone</option></select></td>
 <td><input type="hidden" name="was.hksv.{{.Name}}" value="{{.HKSV}}"><select name="hksv.{{.Name}}"><option value="off"{{if eq .HKSV "off"}} selected{{end}}>Off</option><option value="legacy"{{if eq .HKSV "legacy"}} selected{{end}}>HKSV (legacy)</option><option value="v3"{{if eq .HKSV "v3"}} selected{{end}}>HKSV3</option></select></td>
-<td><input type="hidden" name="was.talk.{{.Name}}" value="{{.Talk}}"><select name="talk.{{.Name}}"><option value="auto"{{if eq .Talk "auto"}} selected{{end}}>As the camera says</option><option value="on"{{if eq .Talk "on"}} selected{{end}}>On</option><option value="off"{{if eq .Talk "off"}} selected{{end}}>Off</option></select></td>
-<td><input type="hidden" name="was.doorbell.{{.Name}}" value="{{if .Doorbell}}yes{{else}}press{{end}}"><select name="doorbell.{{.Name}}"><option value="press"{{if not .Doorbell}} selected{{end}}>From its first press</option><option value="yes"{{if .Doorbell}} selected{{end}}>Doorbell</option></select></td>
+<td><input type="hidden" name="was.talk.{{.Name}}" value="{{.Talk}}"><select name="talk.{{.Name}}"><option value="auto"{{if eq .Talk "auto"}} selected{{end}}>Camera decides</option><option value="on"{{if eq .Talk "on"}} selected{{end}}>On</option><option value="off"{{if eq .Talk "off"}} selected{{end}}>Off</option></select></td>
+<td class="hk-tick"><input type="hidden" name="was.doorbell.{{.Name}}" value="{{if .Doorbell}}yes{{else}}no{{end}}"><input type="checkbox" name="doorbell.{{.Name}}" value="yes" aria-label="{{.Name}} is a doorbell"{{if .Doorbell}} checked{{end}}><input type="hidden" name="doorbell.{{.Name}}" value="no"></td>
 </tr>
-{{end}}</table>
+{{end}}</table></div>
 <div class="buttonrow"><button type="submit">Save</button></div>
 </form>
 </section>

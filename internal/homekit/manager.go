@@ -77,6 +77,8 @@ type Status struct {
 	Err      string
 	// Standalone are the cameras published as accessories of their own.
 	Standalone []StandaloneStatus
+	// Doorbells are the cameras learned as doorbells from a press.
+	Doorbells []string
 }
 
 // StandaloneStatus is one standalone camera's pairing.
@@ -289,6 +291,24 @@ func (m *Manager) Alert(camera, kind string, on bool) {
 	}
 }
 
+// ForgetDoorbell makes a camera learned as a doorbell a plain camera again,
+// when it is unticked on the HomeKit page.
+func (m *Manager) ForgetDoorbell(camera string) {
+	m.mu.Lock()
+	if m.bells == nil {
+		m.bells = loadDoorbells(m.opts.Dir)
+	}
+	known := m.bells[camera]
+	delete(m.bells, camera)
+	if known {
+		saveDoorbells(m.opts.Dir, m.bells)
+	}
+	m.mu.Unlock()
+	if known {
+		go m.rebuild()
+	}
+}
+
 // speakerSettle is how long Speaker waits for the other cameras' answers
 // before building the bridge again, so a start where every camera answers
 // in its first seconds rebuilds once rather than once a camera.
@@ -409,6 +429,12 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := Status{Err: m.lastErr}
+	for name, on := range m.bells {
+		if on {
+			st.Doorbells = append(st.Doorbells, name)
+		}
+	}
+	slices.Sort(st.Doorbells)
 	b := m.bridge
 	if b == nil {
 		return st

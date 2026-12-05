@@ -22,6 +22,7 @@ type HomeKit interface {
 	Status() homekit.Status
 	Reset() error
 	ResetStandalone(camera string) error
+	ForgetDoorbell(camera string)
 	Alert(camera, kind string, on bool)
 }
 
@@ -87,7 +88,8 @@ type homeKitCamera struct {
 	// Standalone is the camera's entry in [homekit] standalone.
 	Standalone bool
 	// Talk is "auto" (the camera's own answer), "on" or "off", from
-	// [homekit] talk and no_talk; Doorbell its entry in doorbell.
+	// [homekit] talk and no_talk; Doorbell that it is one, from [homekit]
+	// doorbell or learned from a press.
 	Talk     string
 	Doorbell bool
 	// Pairing is a standalone camera's pairing, once it runs.
@@ -187,6 +189,9 @@ func (s *Server) serveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 			page.Standalone = append(page.Standalone, box)
 		}
 		for i := range page.Cameras {
+			if slices.Contains(page.Status.Doorbells, page.Cameras[i].Name) {
+				page.Cameras[i].Doorbell = true
+			}
 			for j := range page.Standalone {
 				if page.Standalone[j].Name == page.Cameras[i].Name {
 					page.Cameras[i].Pairing = &page.Standalone[j]
@@ -259,6 +264,7 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 		cfg, err = config.LoadRaw(s.opts.ConfigPath)
 	}
 	changed := false
+	var unbell []string
 	if err == nil {
 		for _, cam := range cfg.Cameras {
 			live, ok := edited("live", cam.Name)
@@ -315,10 +321,21 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 		set(&hk.Talk, "talk", "on")
 		set(&hk.NoTalk, "talk", "off")
 		set(&hk.Doorbell, "doorbell", "yes")
+		// Unticking a doorbell learned from a press forgets that too.
+		for _, n := range shown {
+			if v, ok := edited("doorbell", n); ok && v != "yes" {
+				unbell = append(unbell, n)
+			}
+		}
 		text = upsertSection(text, "homekit", homeKitSection(hk))
 	}
 	if err == nil && changed {
 		_, err = s.writeAndApply(text)
+	}
+	if hk := s.homeKit(); err == nil && hk != nil {
+		for _, n := range unbell {
+			hk.ForgetDoorbell(n)
+		}
 	}
 	if err != nil {
 		s.setFlash(w, r, Flash{Outcome: "refused", Message: "Not saved: " + err.Error()})
