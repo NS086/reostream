@@ -489,7 +489,7 @@ func (b *Bridge) serveResource(w http.ResponseWriter, r *http.Request, srv *hap.
 	if req.Width > 1280 {
 		stream = "main"
 	}
-	img, err := b.snap(r.Context(), name, stream)
+	img, err := b.still(r.Context(), name, stream, req.Width, req.Height)
 	if err != nil {
 		log.Printf("homekit: %s: snapshot: %v", name, err)
 		http.Error(w, "no snapshot", http.StatusServiceUnavailable)
@@ -512,13 +512,42 @@ type cachedSnap struct {
 	at  time.Time
 }
 
+// still is the camera's still at the size the Home app asked for, from
+// the cache while it is fresh.
+func (b *Bridge) still(ctx context.Context, name, stream string, width, height int) ([]byte, error) {
+	key := [2]string{name, fmt.Sprintf("%s %dx%d", stream, width, height)}
+	if img, ok := b.cachedSnap(key); ok {
+		return img, nil
+	}
+	raw, err := b.snap(ctx, name, stream)
+	if err != nil {
+		return nil, err
+	}
+	img := fitJPEG(raw, width, height)
+	b.cacheSnap(key, img)
+	return img, nil
+}
+
+func (b *Bridge) cachedSnap(key [2]string) ([]byte, bool) {
+	b.snaps.mu.Lock()
+	defer b.snaps.mu.Unlock()
+	c, ok := b.snaps.m[key]
+	return c.img, ok && time.Since(c.at) < b.snapFor
+}
+
+func (b *Bridge) cacheSnap(key [2]string, img []byte) {
+	b.snaps.mu.Lock()
+	defer b.snaps.mu.Unlock()
+	if b.snaps.m == nil {
+		b.snaps.m = map[[2]string]cachedSnap{}
+	}
+	b.snaps.m[key] = cachedSnap{img, time.Now()}
+}
+
 func (b *Bridge) snap(ctx context.Context, name, stream string) ([]byte, error) {
 	key := [2]string{name, stream}
-	b.snaps.mu.Lock()
-	c, ok := b.snaps.m[key]
-	b.snaps.mu.Unlock()
-	if ok && time.Since(c.at) < b.snapFor {
-		return c.img, nil
+	if img, ok := b.cachedSnap(key); ok {
+		return img, nil
 	}
 	if b.opts.Snap == nil {
 		return nil, errors.New("no snapshot source")
@@ -529,12 +558,7 @@ func (b *Bridge) snap(ctx context.Context, name, stream string) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	b.snaps.mu.Lock()
-	if b.snaps.m == nil {
-		b.snaps.m = map[[2]string]cachedSnap{}
-	}
-	b.snaps.m[key] = cachedSnap{img, time.Now()}
-	b.snaps.mu.Unlock()
+	b.cacheSnap(key, img)
 	return img, nil
 }
 
