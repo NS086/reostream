@@ -38,7 +38,17 @@ name = "reostream"
 hksv = ["driveway"]           # legacy HKSV; "*" is every camera
 hksv3 = ["frontdoor"]         # HKSV3; wins over hksv for a camera in both
 standalone = ["frontdoor"]    # published as accessories of their own
+doorbell = ["frontdoor"]      # a doorbell from the start, not from its first press
+talk = []                     # talk button on, whatever the camera says
+no_talk = []                  # talk button off, whatever the camera says
 ```
+
+The talk button goes by the camera's own answer about having a speaker,
+and a camera becomes a doorbell at its first press, since a Reolink
+doorbell does not say it is one; `talk`, `no_talk` and `doorbell` (also
+on the HomeKit page) set them by hand. An HKSV3 camera always has a talk
+button: without the speaker service the Home app never starts its live
+view, so `no_talk` does not take it away there.
 
 A camera whose Secure Video mode changes, or that moves between the bridge
 and standalone, has different services: remove it from the Home app and add

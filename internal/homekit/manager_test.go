@@ -228,6 +228,34 @@ func TestACameraWithNoSpeakerLosesTheTalkButton(t *testing.T) {
 	}
 }
 
+// The HomeKit page's talk and doorbell settings win over what the cameras
+// said and over waiting for a press.
+func TestTalkAndDoorbellSetByHand(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "speakers.json"), []byte(`{"door":false,"yard":true,"shed":false}`), 0o600)
+	talk := func(context.Context, string) (TalkSession, error) { return nil, errors.New("no") }
+	m := NewManager(ManagerOptions{Dir: dir, Talk: talk})
+	defer m.Stop()
+	cfg := &config.Config{
+		HomeKit: &config.HomeKitConfig{Port: freePort(t), Talk: []string{"door"}, NoTalk: []string{"yard"}, Doorbell: []string{"door"}},
+		Cameras: []config.Camera{{Name: "door", Streams: []string{"sub"}}, {Name: "yard", Streams: []string{"sub"}}, {Name: "shed", Streams: []string{"sub"}}},
+	}
+	if err := m.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	b := m.bridge
+	m.mu.Unlock()
+	for name, want := range map[string]bool{"door": false, "yard": true, "shed": true} {
+		if c, _ := b.camera(name); c.NoSpeaker != want {
+			t.Errorf("%s: NoSpeaker %v, want %v", name, c.NoSpeaker, want)
+		}
+	}
+	if b.bells["door"] == nil || b.bells["yard"] != nil {
+		t.Error("only the camera set as a doorbell should be one before any press")
+	}
+}
+
 // homekit_main puts the main stream first, and a change of it is a change
 // the bridge rebuilds for.
 func TestHomeKitMainPutsTheMainStreamFirst(t *testing.T) {

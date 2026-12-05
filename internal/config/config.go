@@ -200,6 +200,13 @@ type HomeKitConfig struct {
 	// Standalone lists the cameras published as accessories of their own
 	// rather than behind the bridge; "*" is every camera.
 	Standalone []string `toml:"standalone"`
+	// Doorbell lists the cameras that are doorbells in HomeKit from the
+	// start; a camera is also one from its first doorbell press.
+	Doorbell []string `toml:"doorbell"`
+	// Talk and NoTalk give or take away the Home app's talk button,
+	// whatever the camera says about having a speaker.
+	Talk   []string `toml:"talk"`
+	NoTalk []string `toml:"no_talk"`
 }
 
 // homeKitWeakPins are the setup codes the HomeKit spec forbids.

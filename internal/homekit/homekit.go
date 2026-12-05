@@ -190,8 +190,9 @@ func New(opts Options) (*Bridge, error) {
 		// shows the talk button (12-01: with the speaker alone, no button).
 		cam.AddS(service.NewMicrophone().S)
 		// An HKSV3 camera always has one: Apple's HKSV3 cameras do, and
-		// iOS showed one without it as No Response and never connected
-		// (12-05). Talk to a camera with no speaker fails on its own.
+		// without it (or without the Microphone) the Home app showed No
+		// Response or a still and never started live view (12-05). Talk
+		// to a camera with no speaker fails on its own.
 		if opts.Talk != nil && (!c.NoSpeaker || c.HKSV3) {
 			cam.AddS(service.NewSpeaker().S)
 		}

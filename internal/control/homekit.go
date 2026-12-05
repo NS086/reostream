@@ -86,6 +86,10 @@ type homeKitCamera struct {
 	HKSV string
 	// Standalone is the camera's entry in [homekit] standalone.
 	Standalone bool
+	// Talk is "auto" (the camera's own answer), "on" or "off", from
+	// [homekit] talk and no_talk; Doorbell its entry in doorbell.
+	Talk     string
+	Doorbell bool
 	// Pairing is a standalone camera's pairing, once it runs.
 	Pairing *homeKitStandalone
 }
@@ -99,6 +103,18 @@ type homeKitStandalone struct {
 // inList reports whether a [homekit] camera list names camera, or is "*".
 func inList(list []string, camera string) bool {
 	return slices.Contains(list, camera) || slices.Contains(list, "*")
+}
+
+// talkMode is camera's talk button setting: "on" or "off" when the page set
+// it, "auto" to go by the camera.
+func talkMode(hk config.HomeKitConfig, camera string) string {
+	switch {
+	case inList(hk.NoTalk, camera):
+		return "off"
+	case inList(hk.Talk, camera):
+		return "on"
+	}
+	return "auto"
 }
 
 // hksvMode is camera's HomeKit Secure Video mode: HKSV3 wins over legacy.
@@ -128,7 +144,7 @@ func homeKitSection(hk config.HomeKitConfig) string {
 	for _, l := range []struct {
 		key  string
 		list []string
-	}{{"hksv", hk.HKSV}, {"hksv3", hk.HKSV3}, {"standalone", hk.Standalone}} {
+	}{{"hksv", hk.HKSV}, {"hksv3", hk.HKSV3}, {"standalone", hk.Standalone}, {"doorbell", hk.Doorbell}, {"talk", hk.Talk}, {"no_talk", hk.NoTalk}} {
 		if len(l.list) == 0 {
 			continue
 		}
@@ -154,6 +170,7 @@ func (s *Server) serveHomeKitPage(w http.ResponseWriter, r *http.Request) {
 				Name: c.Name, Main: c.HomeKitMain,
 				HasMain: slices.Contains(c.Streams, "main"), HasSub: slices.Contains(c.Streams, "sub"),
 				HKSV: hksvMode(*cfg.HomeKit, c.Name), Standalone: inList(cfg.HomeKit.Standalone, c.Name),
+				Talk: talkMode(*cfg.HomeKit, c.Name), Doorbell: inList(cfg.HomeKit.Doorbell, c.Name),
 			})
 		}
 	}
@@ -295,6 +312,9 @@ func (s *Server) saveHomeKitCameras(w http.ResponseWriter, r *http.Request) {
 		set(&hk.Standalone, "mode", "standalone")
 		set(&hk.HKSV, "hksv", "legacy")
 		set(&hk.HKSV3, "hksv", "v3")
+		set(&hk.Talk, "talk", "on")
+		set(&hk.NoTalk, "talk", "off")
+		set(&hk.Doorbell, "doorbell", "yes")
 		text = upsertSection(text, "homekit", homeKitSection(hk))
 	}
 	if err == nil && changed {

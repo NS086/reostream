@@ -186,7 +186,8 @@ func (m *Manager) start() error {
 			continue
 		}
 		has, known := m.speakers[c.Name]
-		cams = append(cams, Camera{Name: c.Name, Motion: reportsMotion(c), Doorbell: m.bells[c.Name], NoSpeaker: known && !has,
+		noSpeaker := slices.Contains(hk.NoTalk, c.Name) || !slices.Contains(hk.Talk, c.Name) && known && !has
+		cams = append(cams, Camera{Name: c.Name, Motion: reportsMotion(c), Doorbell: m.bells[c.Name] || slices.Contains(hk.Doorbell, c.Name), NoSpeaker: noSpeaker,
 			HKSV:       slices.Contains(hk.HKSV, c.Name) || slices.Contains(hk.HKSV, "*") || slices.Contains(hk.HKSV3, c.Name) || slices.Contains(hk.HKSV3, "*"),
 			HKSV3:      slices.Contains(hk.HKSV3, c.Name) || slices.Contains(hk.HKSV3, "*"),
 			Standalone: slices.Contains(hk.Standalone, c.Name) || slices.Contains(hk.Standalone, "*")})
@@ -311,6 +312,9 @@ func (m *Manager) Speaker(camera string, has bool) {
 		return
 	}
 	saveSpeakers(m.opts.Dir, m.speakers)
+	if hk := m.cfg.HomeKit; hk != nil && (slices.Contains(hk.Talk, camera) || slices.Contains(hk.NoTalk, camera)) {
+		return // set on the HomeKit page, whatever the camera says
+	}
 	c, ok := b.camera(camera)
 	if !ok || c.NoSpeaker == !has {
 		return

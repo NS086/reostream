@@ -203,6 +203,16 @@ func TestTheHomeKitPageSetsRecordingAndStandalone(t *testing.T) {
 		t.Fatalf("a stale page: hksv %v, hksv3 %v, standalone %v", cfg.HomeKit.HKSV, cfg.HomeKit.HKSV3, cfg.HomeKit.Standalone)
 	}
 	postHomeKit(s, "/settings/homekit/cameras", "cam=yard&hksv.yard=v3&was.hksv.yard=off")
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&cam=yard&talk.door=off&was.talk.door=auto&talk.yard=auto&was.talk.yard=auto&doorbell.door=yes&was.doorbell.door=press")
+	cfg, _ = config.LoadRaw(path)
+	if !slices.Equal(cfg.HomeKit.NoTalk, []string{"door"}) || len(cfg.HomeKit.Talk) != 0 || !slices.Equal(cfg.HomeKit.Doorbell, []string{"door"}) {
+		t.Fatalf("talk %v, no_talk %v, doorbell %v", cfg.HomeKit.Talk, cfg.HomeKit.NoTalk, cfg.HomeKit.Doorbell)
+	}
+	postHomeKit(s, "/settings/homekit/cameras", "cam=door&talk.door=auto&was.talk.door=off")
+	cfg, _ = config.LoadRaw(path)
+	if len(cfg.HomeKit.NoTalk) != 0 || !slices.Equal(cfg.HomeKit.Doorbell, []string{"door"}) {
+		t.Fatalf("back to the camera's answer: no_talk %v, doorbell %v", cfg.HomeKit.NoTalk, cfg.HomeKit.Doorbell)
+	}
 	postHomeKit(s, "/settings/homekit", "on=1&name=Shop&port=51900")
 	cfg, _ = config.LoadRaw(path)
 	if !slices.Equal(cfg.HomeKit.HKSV, []string{"door"}) || !slices.Equal(cfg.HomeKit.Standalone, []string{"yard"}) {
